@@ -8,7 +8,7 @@
 // (nie da się tu użyć zmiennej/template stringa), więc numer trzeba wpisać
 // ręcznie w każdej linijce poniżej — podbijaj razem z ?v= w index.html.
 import { PLAYERS, slugify } from "./players.js?v=67";
-import { RECURRING_RULES, EXTRA_EVENTS, CANCELLED_RECURRING, TYPE_META } from "./schedule.js?v=83";
+import { RECURRING_RULES, EXTRA_EVENTS, CANCELLED_RECURRING, TYPE_META } from "./schedule.js?v=84";
 import { isFirebaseConfigured, isPushConfigured, FIREBASE_VAPID_KEY } from "./firebase-config.js?v=59";
 import { getStore } from "./store.js?v=59";
 import {
@@ -536,6 +536,47 @@ function renderSchedule() {
 
   for (const ev of state.events) {
     const meta = TYPE_META[ev.type] || { label: ev.type, color: "#666", colorSoft: "#eee" };
+
+    // ── Świąteczna plansza (bez zapisów, tylko ozdobna karta) ──
+    if (ev.type === "swieto-bozonarodzeniowe" || ev.type === "swieto-noworoczne") {
+      const hcard = document.createElement("div");
+      hcard.className = "event-card holiday-card";
+      if (ev.type === "swieto-bozonarodzeniowe") {
+        hcard.classList.add("holiday-christmas");
+        hcard.innerHTML = `
+          <div class="holiday-scene holiday-christmas-scene">
+            <div class="holiday-snowflakes" aria-hidden="true">
+              <span class="sf">❄</span><span class="sf">❅</span><span class="sf">❆</span>
+              <span class="sf">❄</span><span class="sf">❅</span><span class="sf">❆</span>
+              <span class="sf">❄</span><span class="sf">❅</span>
+            </div>
+            <div class="holiday-icon">🎄</div>
+            <div class="holiday-heading">Wesołych Świąt!</div>
+            <div class="holiday-sub">Życzymy wszystkim zawodnikom i kibicom<br>spokojnych i radosnych Świąt Bożego Narodzenia!</div>
+            <div class="holiday-ornaments" aria-hidden="true">🎁 ⭐ 🕯️</div>
+            <div class="holiday-date">${formatDateHuman(ev.dateObj)}</div>
+          </div>
+        `;
+      } else {
+        hcard.classList.add("holiday-newyear");
+        hcard.innerHTML = `
+          <div class="holiday-scene holiday-newyear-scene">
+            <div class="holiday-fireworks" aria-hidden="true">
+              <span class="fw">✦</span><span class="fw">✧</span><span class="fw">✦</span>
+              <span class="fw">✧</span><span class="fw">✦</span><span class="fw">✧</span>
+            </div>
+            <div class="holiday-icon">🎆</div>
+            <div class="holiday-heading">Szczęśliwego<br>Nowego Roku!</div>
+            <div class="holiday-sub">Niech 2027 przyniesie nam<br>jeszcze więcej goli i zwycięstw! ⚽</div>
+            <div class="holiday-ornaments" aria-hidden="true">🥂 🎉 🎊</div>
+            <div class="holiday-date">${formatDateHuman(ev.dateObj)}</div>
+          </div>
+        `;
+      }
+      wrap.appendChild(hcard);
+      continue;
+    }
+
     const card = document.createElement("button");
     card.className = "event-card" + (ev.id === state.activeEventId ? " active" : "");
     card.style.setProperty("--accent", meta.color);

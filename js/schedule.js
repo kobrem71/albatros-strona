@@ -31,6 +31,16 @@ export const TYPE_META = {
     color: "#2fd07a",
     colorSoft: "rgba(47,208,122,0.24)",
   },
+  "swieto-bozonarodzeniowe": {
+    label: "Wesołych Świąt!",
+    color: "#c0392b",
+    colorSoft: "rgba(192,57,43,0.22)",
+  },
+  "swieto-noworoczne": {
+    label: "Szczęśliwego Nowego Roku!",
+    color: "#f39c12",
+    colorSoft: "rgba(243,156,18,0.22)",
+  },
   turniej: {
     label: "Turniej",
     color: "#f2d024",
@@ -64,6 +74,21 @@ export const RECURRING_RULES = [
   // „Ustaw adres”). Bez `until` — gdy znany będzie start rundy wiosennej,
   // dopisz tu `until: "RRRR-MM-DD"`.
   { type: "trening", weekday: 4, time: "19:00", location: SPALONA_HALL, from: "2026-10-26" }, // czwartek
+  // --- Święta ---
+  {
+    type: "swieto-bozonarodzeniowe",
+    date: "2026-12-24",
+    time: "00:00",
+    location: "",
+    label: "Wesołych Świąt! 🎄",
+  },
+  {
+    type: "swieto-noworoczne",
+    date: "2026-12-31",
+    time: "00:00",
+    location: "",
+    label: "Szczęśliwego Nowego Roku! 🎆",
+  },
 ];
 
 // Odwołane pojedyncze wystąpienia cotygodniowych treningów (RRRR-MM-DD).
@@ -73,6 +98,23 @@ export const CANCELLED_RECURRING = [
   // np. "2026-09-11" — wpisz datę, by jednorazowo odwołać regularny trening.
   "2026-09-24", // czwartkowy trening zamieniony na sparing z Iskra Kochlice U16
   "2026-10-08", // czwartkowy trening zamieniony na sparing z Iskra Kochlice U16
+  "2026-12-24", // Wigilia
+  "2026-12-31", // Sylwester
+  // --- Święta ---
+  {
+    type: "swieto-bozonarodzeniowe",
+    date: "2026-12-24",
+    time: "00:00",
+    location: "",
+    label: "Wesołych Świąt! 🎄",
+  },
+  {
+    type: "swieto-noworoczne",
+    date: "2026-12-31",
+    time: "00:00",
+    location: "",
+    label: "Szczęśliwego Nowego Roku! 🎆",
+  },
 ];
 
 // Wydarzenia jednorazowe: mecze wg terminarza ligi (kolejki 3-13) + inne dodatkowe zajęcia.
@@ -235,5 +277,20 @@ export const EXTRA_EVENTS = [
     time: "11:00",
     location: HOME_ADDRESS,
     label: "Albatros Jaśkowice – Victoria Orzeszków",
+  },
+  // --- Święta ---
+  {
+    type: "swieto-bozonarodzeniowe",
+    date: "2026-12-24",
+    time: "00:00",
+    location: "",
+    label: "Wesołych Świąt! 🎄",
+  },
+  {
+    type: "swieto-noworoczne",
+    date: "2026-12-31",
+    time: "00:00",
+    location: "",
+    label: "Szczęśliwego Nowego Roku! 🎆",
   },
 ];
