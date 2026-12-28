@@ -11,6 +11,18 @@ const DEMO_MESSAGES_KEY = "albatros_demo_messages_v1";
 const DEMO_VISITS_KEY = "albatros_demo_visits_v1";
 const DEMO_GABRYSSIM_KEY = "albatros_demo_gabryssim_v1";
 const DEMO_TRANSPORTS_KEY = "albatros_demo_transports_v1";
+const DEMO_PEOPLE_KEY = "albatros_demo_people_v1";
+
+// Dokument taktyki w jednym kształcie. Starsze zapisy nie mają pól formation
+// ani positions — aplikacja traktuje je wtedy jako ustawienie 3-5-2.
+function readTactic(d) {
+  return {
+    slots: d.slots || {},
+    formation: d.formation || "",
+    positions: d.positions || {},
+    published: !!d.published,
+  };
+}
 
 function readLocal(key) {
   try {
@@ -37,6 +49,7 @@ function createLocalStore() {
   const visitListeners = new Set();
   const gabryssimListeners = new Set();
   const transportListeners = new Set();
+  const peopleListeners = new Set();
 
   function notifySignups() {
     const data = readLocal(DEMO_SIGNUPS_KEY);
@@ -52,7 +65,7 @@ function createLocalStore() {
   }
   function notifyTactic() {
     const data = readLocal(DEMO_TACTIC_KEY);
-    tacticListeners.forEach((cb) => cb({ slots: data.slots || {}, published: !!data.published }));
+    tacticListeners.forEach((cb) => cb(readTactic(data)));
   }
   function notifyMessages() {
     const data = readLocal(DEMO_MESSAGES_KEY);
@@ -66,6 +79,10 @@ function createLocalStore() {
   function notifyGabryssim() {
     const data = readLocal(DEMO_GABRYSSIM_KEY);
     gabryssimListeners.forEach((cb) => cb({ attempts: data.attempts || 0, goals: data.goals || 0 }));
+  }
+  function notifyPeople() {
+    const data = readLocal(DEMO_PEOPLE_KEY);
+    peopleListeners.forEach((cb) => cb(data));
   }
   function notifyTransports() {
     const data = readLocal(DEMO_TRANSPORTS_KEY);
@@ -81,6 +98,7 @@ function createLocalStore() {
     if (e.key === DEMO_VISITS_KEY) notifyVisits();
     if (e.key === DEMO_GABRYSSIM_KEY) notifyGabryssim();
     if (e.key === DEMO_TRANSPORTS_KEY) notifyTransports();
+    if (e.key === DEMO_PEOPLE_KEY) notifyPeople();
   });
 
   return {
@@ -125,16 +143,19 @@ function createLocalStore() {
     },
     subscribeTacticSlots(cb) {
       const data = readLocal(DEMO_TACTIC_KEY);
-      cb({ slots: data.slots || {}, published: !!data.published });
+      cb(readTactic(data));
       tacticListeners.add(cb);
       return () => tacticListeners.delete(cb);
     },
-    // Cała plansza (jedna, wspólna dla wszystkich) — zapisujemy zawsze pełną
-    // mapę pozycja -> slug gracza, żeby każdy widział to samo. Flaga
-    // "published" (patrz setTacticPublished) zostaje przy tym nietknięta.
-    async setTacticSlots(slots) {
+    // Wspólna plansza: patch to dowolne z { slots, formation, positions }.
+    // slots i positions są dopisywane po kluczach, tak jak merge w Firestore;
+    // flaga "published" (patrz setTacticPublished) zostaje nietknięta.
+    async saveTactic(patch) {
       const data = readLocal(DEMO_TACTIC_KEY);
-      writeLocal(DEMO_TACTIC_KEY, { slots, published: !!data.published, ts: Date.now() });
+      const next = { ...data, ...patch, ts: Date.now() };
+      if (patch.slots) next.slots = { ...data.slots, ...patch.slots };
+      if (patch.positions) next.positions = { ...data.positions, ...patch.positions };
+      writeLocal(DEMO_TACTIC_KEY, next);
       notifyTactic();
     },
     // Widoczność planszy dla zwykłych użytkowników — dopóki trener/kierownik/
@@ -142,7 +163,7 @@ function createLocalStore() {
     // visibleTacticSlots() w app.js), niezależnie od tego, co jest w "slots".
     async setTacticPublished(published) {
       const data = readLocal(DEMO_TACTIC_KEY);
-      writeLocal(DEMO_TACTIC_KEY, { slots: data.slots || {}, published, ts: Date.now() });
+      writeLocal(DEMO_TACTIC_KEY, { ...data, published, ts: Date.now() });
       notifyTactic();
     },
     // Wiadomości od trenera/kierownika do wszystkich — lista rośnie tylko
@@ -258,6 +279,18 @@ function createLocalStore() {
       writeLocal(DEMO_TRANSPORTS_KEY, data);
       notifyTransports();
     },
+    // Zmiany danych zawodników ("Zmień dane"): { [slug]: zmienione pola }.
+    subscribePeople(cb) {
+      cb(readLocal(DEMO_PEOPLE_KEY));
+      peopleListeners.add(cb);
+      return () => peopleListeners.delete(cb);
+    },
+    async savePeople(patch) {
+      const data = readLocal(DEMO_PEOPLE_KEY);
+      for (const [slug, fields] of Object.entries(patch)) data[slug] = { ...data[slug], ...fields };
+      writeLocal(DEMO_PEOPLE_KEY, data);
+      notifyPeople();
+    },
     // Powiadomienia push wymagają prawdziwego Firebase (wysyłka idzie przez
     // Firebase Console — patrz README) — w trybie demo nie ma czego włączać.
     async getMessagingToken() {
@@ -289,6 +322,7 @@ async function createFirebaseStore() {
     orderBy,
     serverTimestamp,
     increment,
+    writeBatch,
   } = await import(
     "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js"
   );
@@ -322,7 +356,7 @@ async function createFirebaseStore() {
     subscribeTacticSlots(cb) {
       return onSnapshot(doc(db, "tactic", "current"), (snap) => {
         const d = snap.exists() ? snap.data() : {};
-        cb({ slots: d.slots || {}, published: !!d.published });
+        cb(readTactic(d));
       });
     },
     async setStatus(eventId, slug, name, status) {
@@ -348,10 +382,11 @@ async function createFirebaseStore() {
         { merge: true }
       );
     },
-    // merge:true celowo — nadpisuje tylko "slots", flaga "published" (patrz
-    // setTacticPublished) zostaje bez zmian.
-    async setTacticSlots(slots) {
-      await setDoc(doc(db, "tactic", "current"), { slots, updatedAt: serverTimestamp() }, { merge: true });
+    // patch: dowolne z { slots, formation, positions }. merge:true celowo —
+    // nadpisuje tylko podane pola (w positions: tylko podane kółka), a flaga
+    // "published" (patrz setTacticPublished) zostaje bez zmian.
+    async saveTactic(patch) {
+      await setDoc(doc(db, "tactic", "current"), { ...patch, updatedAt: serverTimestamp() }, { merge: true });
     },
     async setTacticPublished(published) {
       await setDoc(doc(db, "tactic", "current"), { published, updatedAt: serverTimestamp() }, { merge: true });
@@ -391,6 +426,29 @@ async function createFirebaseStore() {
         { name, count: increment(1), lastVisit: serverTimestamp() },
         { merge: true }
       );
+    },
+    // Zmiany danych zawodników ("Zmień dane"), dokument = slug gracza. Bez
+    // reguł dla kolekcji "people" (firestore.rules) baza odmawia odczytu —
+    // wtedy strona działa dalej na danych z kodu.
+    subscribePeople(cb) {
+      return onSnapshot(
+        collection(db, "people"),
+        (snap) => {
+          const data = {};
+          snap.forEach((d) => (data[d.id] = d.data()));
+          cb(data);
+        },
+        (err) => console.warn("Brak dostępu do danych zawodników (firestore.rules?):", err.code)
+      );
+    },
+    // Jeden wspólny zapis dla wszystkich podanych osób (np. zmiana kapitana
+    // dotyczy dwóch) — albo wchodzi całość, albo nic.
+    async savePeople(patch) {
+      const batch = writeBatch(db);
+      for (const [slug, fields] of Object.entries(patch)) {
+        batch.set(doc(db, "people", slug), { ...fields, updatedAt: serverTimestamp() }, { merge: true });
+      }
+      await batch.commit();
     },
     // Statystyki "Symulatora Gabrysia" — jeden wspólny dokument, liczniki
     // rosną atomowo (increment()), tak jak wizyty powyżej.

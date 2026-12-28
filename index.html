@@ -17,7 +17,7 @@
 <link rel="icon" type="image/png" sizes="16x16" href="assets/img/icons/favicon-16.png" />
 <link rel="icon" type="image/png" sizes="192x192" href="assets/img/icons/icon-192.png" />
 
-<link rel="stylesheet" href="css/style.css?v=65" />
+<link rel="stylesheet" href="css/style.css?v=85" />
 </head>
 <body>
 
@@ -106,14 +106,27 @@
   </div>
 </div>
 
+<!-- "Zmień dane" — tylko kierownik i Krzysztof Obremski (przycisk na karcie zawodnika) -->
+<div id="person-overlay" class="league-overlay person-overlay" hidden>
+  <div class="league-panel person-panel">
+    <button id="person-overlay-close" class="league-overlay-close" type="button" aria-label="Zamknij">✕</button>
+    <div id="person-form"></div>
+  </div>
+</div>
+
 <div id="tactic-overlay" class="league-overlay" hidden>
   <div class="league-panel">
     <button id="tactic-overlay-close" class="league-overlay-close" type="button" aria-label="Zamknij">✕</button>
     <h2>Taktyka</h2>
     <p class="muted tactic-hint">Kliknij w kółko na planszy, żeby wstawić (albo zmienić) zawodnika na tej pozycji. Widzi to każdy, kto wejdzie na stronę.</p>
+    <div id="tactic-formations" class="tactic-formations" role="group" aria-label="Ustawienie" hidden></div>
     <div id="tactic-board" class="tactic-board"></div>
+    <div id="tactic-tools" class="tactic-tools" hidden>
+      <button id="tactic-undo" type="button">↩️ Cofnij</button>
+      <button id="tactic-straighten" type="button">📐 Wyrównaj kółka</button>
+    </div>
     <button id="tactic-publish-btn" class="tactic-publish-btn" type="button" hidden></button>
-    <button id="tactic-clear-all" class="tactic-clear-all-btn" type="button">🗑️ Kasuj całą taktykę</button>
+    <button id="tactic-clear-all" class="tactic-clear-all-btn" type="button">🗑️ Wyczyść skład</button>
   </div>
 </div>
 
@@ -258,6 +271,9 @@
     <h3 id="tactic-picker-title"></h3>
     <p id="tactic-picker-match-hint" class="tactic-picker-match-hint"></p>
     <input id="tactic-picker-search" class="tactic-picker-search" type="text" placeholder="Szukaj zawodnika…" />
+    <label class="tactic-picker-label">Nazwa pozycji
+      <select id="tactic-picker-label"></select>
+    </label>
     <button id="tactic-picker-clear" class="link-btn tactic-picker-clear-btn" type="button">Wyczyść tę pozycję</button>
     <div id="tactic-picker-grid" class="tactic-picker-grid"></div>
   </div>
@@ -302,7 +318,7 @@
 <!-- ?v=N na końcu linków do css/js: GitHub Pages cache'uje te pliki na 10 min,
      więc po każdej zmianie w style.css / app.js podbij tu numer wersji (w obu
      miejscach), inaczej część odwiedzających dostanie starą wersję z cache. -->
-<script type="module" src="js/app.js?v=84"></script>
+<script type="module" src="js/app.js?v=85"></script>
 <script>
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {

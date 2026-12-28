@@ -894,62 +894,184 @@ main {
 }
 
 /* ---------- Taktyka (wspólna plansza) ---------- */
-.tactic-hint { margin: 0 6px 14px; font-size: 0.85rem; }
-.tactic-board { display: flex; justify-content: center; }
-.tactic-board-wrap {
+.tactic-hint { margin: 0 48px 14px 6px; font-size: 0.85rem; }
+@font-face {
+  font-family: "Patrick Hand";
+  src: url("../assets/fonts/patrick-hand-latin-400-normal.woff2") format("woff2");
+  font-display: swap;
+}
+.tactic-formations {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 3px 6px 10px;
+  scrollbar-width: thin;
+}
+.tactic-formations[hidden], .tactic-tools[hidden] { display: none; }
+.tactic-formations button {
+  flex: none;
+  width: 80px;
+  padding: 8px 2px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tactic-formations svg { display: block; width: 34px; height: 48px; margin: 0 auto 6px; fill: currentColor; }
+.tactic-formations button:hover { border-color: var(--blue); }
+.tactic-formations [aria-pressed="true"] { border-color: var(--gold); background: rgba(224, 178, 58, 0.18); color: var(--gold); }
+
+/* Biała tablica w metalowej ramie, z herbem klubu w tle */
+.tactic-frame {
+  max-width: 520px;
+  margin: 8px auto 0;
+  padding: 10px 10px 14px;
+  border: 9px solid;
+  border-color: #c9ccd0 #a9adb3 #9a9ea5 #b9bdc2;
+  border-radius: 12px;
+  background: linear-gradient(150deg, #f7f6f3, #e6e4e0);
+  color: #15171c;
+}
+.tactic-title { margin: 0 6px 6px; font: 2rem/1 "Patrick Hand", "Comic Sans MS", cursive; text-transform: uppercase; }
+.tactic-pitch {
   position: relative;
-  width: 100%;
-  max-width: 420px;
-  aspect-ratio: 1536 / 2752;
+  aspect-ratio: 68 / 96;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  container-type: inline-size;
 }
-.tactic-board-img {
-  width: 100%;
-  height: 100%;
-  display: block;
-  border-radius: 10px;
-  object-fit: contain;
-}
+.tactic-lines { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: #15171c; stroke-width: 0.4; }
+.tactic-lines .dot { fill: #15171c; stroke: none; }
+.tactic-crest { position: absolute; left: 8%; top: 12%; width: 84%; height: 76%; object-fit: contain; opacity: 0.22; pointer-events: none; }
 .tactic-slot {
   position: absolute;
-  width: 13.5%;
-  aspect-ratio: 1;
+  display: grid;
+  justify-items: center;
   transform: translate(-50%, -50%);
-  border-radius: 50%;
-  border: 2px dashed rgba(255, 255, 255, 0.55);
-  background: rgba(10, 15, 35, 0.35);
-  cursor: pointer;
   padding: 0;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: grab;
+  touch-action: none; /* tylko kółka: obok nich okno dalej się przewija */
+  -webkit-touch-callout: none;
 }
-.tactic-slot:hover { border-color: var(--blue); background: rgba(63, 182, 240, 0.25); }
-.tactic-slot.is-filled { border: 2px solid var(--gold); background: rgba(10, 15, 35, 0.2); }
-.tactic-slot.is-readonly { cursor: default; }
-.tactic-slot.is-readonly:hover { border-color: rgba(255, 255, 255, 0.55); background: rgba(10, 15, 35, 0.35); }
-.tactic-slot.is-readonly.is-filled:hover { border-color: var(--gold); background: rgba(10, 15, 35, 0.2); }
-.tactic-slot-plus { color: white; font-size: 1.4rem; font-weight: 800; line-height: 1; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8); }
-.tactic-slot-photo { width: 100%; height: 100%; }
+.tactic-slot > * { pointer-events: none; }
+.tactic-slot.is-readonly { cursor: default; touch-action: auto; }
+.tactic-slot-photo {
+  display: grid;
+  place-items: center;
+  width: max(46px, 13cqw);
+  height: max(46px, 13cqw);
+  border: 4px solid var(--gold);
+  border-radius: 50%;
+  overflow: hidden;
+  background: #f4f3f0;
+  color: #15171c;
+  font-size: 1.4rem;
+  box-shadow: 0 0 0 1.5px #15171c, 0 3px 6px rgba(0, 0, 0, 0.4);
+}
+.tactic-slot.is-filled .tactic-slot-photo { background: #1c2a52; }
+.tactic-slot.is-gk .tactic-slot-photo { border-color: var(--blue); }
 .tactic-slot-photo img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
-.tactic-slot-photo .avatar-fallback { font-size: 0.7rem; }
-.tactic-slot-label {
+.tactic-slot-photo .avatar-fallback { font-size: 0.9rem; }
+.tactic-slot-pos {
   position: absolute;
-  transform: translateX(-50%);
-  font-size: 0.6rem;
-  font-weight: 800;
-  letter-spacing: 0.3px;
+  top: -8px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #15171c;
   color: white;
-  background: rgba(10, 15, 35, 0.78);
-  border: 1px solid rgba(224, 178, 58, 0.5);
-  padding: 1px 6px;
-  border-radius: 6px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 16px;
+}
+.tactic-slot-label {
+  max-width: 28cqw;
+  margin-top: 3px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(21, 23, 28, 0.88);
+  color: white;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 16px;
   white-space: nowrap;
-  max-width: 26vw;
   overflow: hidden;
   text-overflow: ellipsis;
-  pointer-events: none;
 }
+.tactic-slot.is-dragged { z-index: 3; cursor: grabbing; }
+.tactic-slot.is-dragged .tactic-slot-photo { transform: scale(1.14); }
+.tactic-slot:focus-visible { outline: 0; }
+.tactic-slot:focus-visible .tactic-slot-photo { outline: 3px solid #15171c; outline-offset: 3px; }
+@media (max-width: 600px) {
+  .tactic-frame { padding: 8px 4px; border-width: 6px; }
+}
+
+.tactic-tools { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 16px; }
+.tactic-tools button, .person-edit-btn, .person-form footer button, .person-photo-btn {
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tactic-tools button:disabled, .person-form button:disabled { opacity: 0.4; cursor: not-allowed; }
+.tactic-picker-label { display: block; margin: 0 0 10px; font-size: 0.85rem; color: var(--muted); }
+.tactic-picker-label select {
+  margin-left: 8px;
+  padding: 6px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  background: #1c2350;
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+
+/* ---------- "Zmień dane" (kierownik i Krzysztof Obremski) ---------- */
+.person-edit-btn { display: block; margin: 12px auto 0; border-color: var(--gold); color: var(--gold); }
+.person-overlay { z-index: 1100; }
+.person-panel { max-width: 460px; }
+.person-form h2 { padding-right: 48px; }
+.person-form { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; }
+.person-form > * { grid-column: 1 / -1; margin: 0; }
+.person-form > .half { grid-column: span 1; }
+.person-field { display: grid; gap: 5px; font-size: 0.85rem; color: var(--muted); }
+.person-field input {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1rem;
+}
+.person-check { display: flex; align-items: center; gap: 10px; min-height: 32px; cursor: pointer; }
+.person-check input { width: 20px; height: 20px; accent-color: var(--gold); }
+.person-form fieldset { padding: 10px 14px 12px; border: 1px solid rgba(224, 178, 58, 0.35); border-radius: 10px; }
+.person-form legend { padding: 0 6px; color: var(--gold); font-weight: 700; }
+.person-note { font-size: 0.8rem; color: var(--muted); }
+.person-photo { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.person-photo-thumb, .person-photo-thumb > div { width: 72px; height: 72px; border-radius: 10px; overflow: hidden; background: #1c2a52; }
+.person-photo-thumb img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
+.person-photo-btn { display: inline-flex; align-items: center; }
+.person-photo-btn:focus-within { outline: 2px solid var(--blue); }
+.person-photo-btn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.person-error { color: #ff9a78; font-size: 0.88rem; }
+.person-form footer { display: flex; justify-content: flex-end; gap: 10px; }
+.person-form footer button[type="submit"] { border-color: var(--gold); background: var(--gold); color: #1c2350; }
 
 .tactic-publish-btn {
   display: block;

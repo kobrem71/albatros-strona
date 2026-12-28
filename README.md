@@ -119,6 +119,28 @@ pełna, nawet w tygodniach bez meczu.
 
 Edytuj listę `RAW_NAMES` w pliku **`js/players.js`**.
 
+### Zmiana danych i uprawnień w aplikacji
+
+Kierownik i Krzysztof Obremski mają na karcie zawodnika (klik w nazwisko)
+przycisk **✏️ Zmień dane**: imię i nazwisko, ksywka, zdjęcie, numer, pozycja,
+bramkarz, kapitan, "gra rzadko" oraz uprawnienia (taktyka, wiadomości do
+wszystkich). Zmiany leżą w bazie, w kolekcji `people`, i nadpisują to, co
+wpisane w kodzie. Wymaga to opublikowania aktualnego pliku `firestore.rules`
+(krok 2, punkt 7) — bez tego zapis kończy się komunikatem o błędzie, a reszta
+strony działa normalnie.
+
+> Uprawnienia działają **tylko na ekranie**: decydują, kto widzi przyciski.
+> Nie ma tu prawdziwego logowania, hasła są widoczne w kodzie strony, a baza
+> przyjmuje zapisy od każdego. Nie wpisuj tu nic poufnego.
+
+## 4b. Taktyka
+
+Trener, kierownik, Krzysztof Obremski i osoby z uprawnieniem "Taktyka"
+wybierają ustawienie z listy (11 zawodników), przeciągają kółka palcem lub
+myszą, a dotknięciem kółka wstawiają zawodnika. Listę ustawień można dopisać w
+`js/formations.js`. Skład zapisany w starej wersji (stałe 3-5-2) wczytuje się
+bez zmian.
+
 ## 5. Dodawanie zdjęć graczy
 
 Wrzuć plik do `assets/img/players/`, o nazwie **dokładnie takiej jak "slug"
@@ -214,6 +236,8 @@ css/style.css            wygląd
 js/players.js             lista graczy
 js/schedule.js            plan zajęć (edytuj co tydzień)
 js/firebase-config.js     dane Twojego projektu Firebase + klucz VAPID (push)
+js/formations.js          ustawienia taktyczne (lista, pozycje kółek)
+js/people.js              formularz "Zmień dane" (zawodnik + uprawnienia)
 js/store.js               logika zapisu (Firebase albo tryb demo)
 js/app.js                 cała logika strony
 assets/img/logo.png       logo klubu

@@ -10,7 +10,7 @@
 import { PLAYERS, slugify } from "./players.js?v=67";
 import { RECURRING_RULES, EXTRA_EVENTS, CANCELLED_RECURRING, TYPE_META } from "./schedule.js?v=84";
 import { isFirebaseConfigured, isPushConfigured, FIREBASE_VAPID_KEY } from "./firebase-config.js?v=59";
-import { getStore } from "./store.js?v=59";
+import { getStore } from "./store.js?v=85";
 import {
   LEAGUE_NAME,
   LEAGUE_SOURCE_URL,
@@ -22,6 +22,17 @@ import {
   PLAYER_STATS_UPDATED,
   MATCH_MVPS,
 } from "./league-data.js?v=77";
+import {
+  FORMATIONS,
+  DEFAULT_FORMATION,
+  SLOT_IDS,
+  POSITION_NAMES,
+  LIMITS,
+  clamp,
+  layoutFor,
+  moveSquad,
+} from "./formations.js?v=85";
+import { cleanPeople, buildPersonForm } from "./people.js?v=85";
 import { initGabryssim } from "./gabryssim.js?v=72";
 
 // Gracze domyślnie zwinięci pod "Pokaż więcej" na liście zapisów i w statystykach
@@ -51,6 +62,33 @@ const HIDDEN_SLUGS = new Set(HIDDEN_NAMES.map(slugify));
 // tylko do tej czwórki.
 const GOALKEEPER_NAMES = ["Dawid Bubień", "Janusz Tkacz", "Brajan Kwiatkowski", "Marek Taczyński"];
 const GOALKEEPER_SLUGS = new Set(GOALKEEPER_NAMES.map(slugify));
+
+// Dane zawodników zmieniane w aplikacji ("Zmień dane" na karcie) leżą w bazie
+// w kolekcji "people" i nadpisują to, co wpisane w kodzie. Slug jest stały:
+// po nim zapisane są zapisy, taktyka, wizyty i transport, więc zmiana
+// nazwiska nie gubi historii. `baseName` to nazwisko z players.js — po nim
+// szukamy w stałych NICKNAMES / JERSEY_NUMBERS / POSITIONS.
+for (const p of PLAYERS) p.baseName = p.name;
+
+function findPlayerByName(name) {
+  return PLAYERS.find((p) => p.name === name) || PLAYERS.find((p) => p.baseName === name) || null;
+}
+
+// Komplet danych zawodnika: wartości z kodu + zmiany z bazy.
+function personInfo(slug) {
+  const baseName = PLAYERS.find((p) => p.slug === slug)?.baseName || "";
+  return {
+    nick: NICKNAMES[baseName] || "",
+    number: JERSEY_NUMBERS[baseName] || null,
+    position: POSITIONS[baseName] || "",
+    gk: GOALKEEPER_SLUGS.has(slug),
+    captain: baseName === CAPTAIN_NAME,
+    rare: HIDDEN_SLUGS.has(slug),
+    perms: EXTRA_MESSAGE_SENDER_SLUGS.has(slug) ? ["messages"] : [],
+    photo: "",
+    ...state.people[slug],
+  };
+}
 
 const WEEKDAY_NAMES = [
   "niedziela",
@@ -219,7 +257,8 @@ function initialsOf(name) {
 // Wspólna logika ładowania zdjęcia gracza (próbuje kolejne rozszerzenia,
 // potem wspólny placeholder, na końcu zostają inicjały) — używana zarówno
 // przez mały okrągły awatar, jak i duże zdjęcie na karcie zawodnika.
-function playerPhotoNode(player, wrapClassName) {
+// `ownPhoto` to zdjęcie wgrane w "Zmień dane"; ma pierwszeństwo przed plikiem.
+function playerPhotoNode(player, wrapClassName, ownPhoto = personInfo(player.slug).photo) {
   const wrap = document.createElement("div");
   wrap.className = wrapClassName;
   const img = document.createElement("img");
@@ -254,7 +293,8 @@ function playerPhotoNode(player, wrapClassName) {
     img.style.display = "block";
     fallback.style.display = "none";
   };
-  tryNext();
+  if (ownPhoto) img.src = ownPhoto; // gdyby się nie wczytało, onerror próbuje plików
+  else tryNext();
 
   return wrap;
 }
@@ -280,6 +320,13 @@ export const state = {
   // prawdziwy, roboczy skład — czy zwykli użytkownicy go widzą, zależy od
   // poniższej flagi (patrz visibleTacticSlots()).
   tactic: {},
+  // Ustawienie ("4-4-2"...) i przesunięcia kółek { [slotId]: {x, y, label} }.
+  // Puste w starszych zapisach — wtedy plansza to 3-5-2 bez przesunięć.
+  tacticFormation: "",
+  tacticPositions: {},
+  // Zmiany danych zawodników z bazy — { [slug]: {name, nick, ...} }, patrz
+  // personInfo().
+  people: {},
   // Czy skład jest opublikowany dla wszystkich, czy widoczny na razie tylko
   // dla trenera/kierownika/Krzysztofa Obremskiego.
   tacticPublished: false,
@@ -302,15 +349,29 @@ export const state = {
   transports: {},
 };
 
-// Czy ta osoba (na tym urządzeniu, z obecnie wybraną tożsamością) może
-// zmieniać taktykę: trener, kierownik albo Krzysztof Obremski (niezależnie
-// od roli). To samo grono może też zawsze wysyłać wiadomości — patrz
-// canSendMessages() niżej, które do niego dokłada kilku dodatkowych graczy.
+// Trener, kierownik albo Krzysztof Obremski — mogą zawsze zmieniać taktykę i
+// wysyłać wiadomości. Innym zawodnikom te dwa uprawnienia nadaje się w
+// aplikacji: karta zawodnika -> "Zmień dane" (patrz personInfo().perms).
+// UWAGA: to działa tylko na ekranie. Bez logowania Firebase baza nie wie, kto
+// zapisuje, więc nie jest to prawdziwe zabezpieczenie.
 function canManage() {
   return state.role === "trener" || state.role === "kierownik" || state.identitySlug === SUPERUSER_SLUG;
 }
 
-// Dodatkowi gracze, którzy (poza trenerem/kierownikiem/Krzysztofem
+// Zmiana danych zawodników i uprawnień: tylko Krzysztof Obremski i kierownik.
+function canEditPeople() {
+  return state.role === "kierownik" || (!state.role && state.identitySlug === SUPERUSER_SLUG);
+}
+
+function hasPerm(perm) {
+  return !state.role && Boolean(state.identitySlug) && personInfo(state.identitySlug).perms.includes(perm);
+}
+
+function canEditTactic() {
+  return canManage() || hasPerm("tactics");
+}
+
+// Gracze, którzy na start (dopóki ktoś nie zmieni tego w aplikacji) poza trenerem/kierownikiem/Krzysztofem
 // Obremskim) mogą pisać w wiadomościach do wszystkich, ale NIE mają
 // uprawnień do zmiany taktyki.
 const EXTRA_MESSAGE_SENDER_SLUGS = new Set(
@@ -318,7 +379,7 @@ const EXTRA_MESSAGE_SENDER_SLUGS = new Set(
 );
 
 function canSendMessages() {
-  return canManage() || EXTRA_MESSAGE_SENDER_SLUGS.has(state.identitySlug);
+  return canManage() || hasPerm("messages");
 }
 
 // Nazwa wyświetlana jako autor wysłanej wiadomości.
@@ -357,7 +418,7 @@ function renderIdentityBar() {
   } else if (state.identitySlug) {
     const player = PLAYERS.find((p) => p.slug === state.identitySlug);
     const text = document.createElement("span");
-    text.innerHTML = `Jesteś zalogowany jako <strong>${player ? player.name : state.identitySlug}</strong>`;
+    text.innerHTML = `Jesteś zalogowany jako <strong>${escapeHtml(player ? player.name : state.identitySlug)}</strong>`;
     const change = document.createElement("button");
     change.className = "link-btn";
     change.textContent = "Zmień";
@@ -477,7 +538,7 @@ function promptSuperuserLogin(slug) {
 function authorAvatarNode(authorName) {
   if (authorName === STAFF.trener.name) return staffAvatarNode("trener");
   if (authorName === STAFF.kierownik.name) return staffAvatarNode("kierownik");
-  const player = PLAYERS.find((p) => p.name === authorName);
+  const player = findPlayerByName(authorName);
   if (player) return playerPhotoNode(player, "message-avatar");
   const wrap = document.createElement("div");
   wrap.className = "message-avatar";
@@ -508,7 +569,7 @@ function refreshPermissionUI() {
 // jak i do liczników Tak/Nie/HGW na karcie — dzięki temu np. stary zapis
 // sprzed wprowadzenia zawężenia do bramkarzy nie zawyży licznika.
 function rosterPoolForEvent(ev) {
-  return ev.type === "trening-bramkarski" ? PLAYERS.filter((p) => GOALKEEPER_SLUGS.has(p.slug)) : PLAYERS;
+  return ev.type === "trening-bramkarski" ? PLAYERS.filter((p) => personInfo(p.slug).gk) : PLAYERS;
 }
 
 export function statusCounts(ev) {
@@ -868,7 +929,7 @@ export function getOrderedPlayerGroups(pool = PLAYERS, eventPlayersData = null, 
 
   // Na zawężonej liście (np. sami bramkarze na treningu bramkarskim) nikogo
   // nie zwijamy — jest krótka, a ukrycie części bramkarzy nie miałoby sensu.
-  const isHidden = (p) => pool === PLAYERS && HIDDEN_SLUGS.has(p.slug) && p.slug !== identitySlug;
+  const isHidden = (p) => pool === PLAYERS && personInfo(p.slug).rare && p.slug !== identitySlug;
   return {
     visible: sorted.filter((p) => !isHidden(p)),
     hidden: sorted.filter(isHidden),
@@ -1147,7 +1208,8 @@ const POTM_REVEAL_HOLD_MS = 4500; // jak długo trzyma się już wylosowane zdj�
 // z nich na .jpg/.webp, wystarczy poprawić tu (albo dorobić próbowanie po
 // kolei rozszerzeń, tak jak w playerPhotoNode powyżej).
 function potmPhotoSrc(playerName) {
-  return `assets/img/players/${slugify(playerName)}.png`;
+  const slug = slugify(playerName);
+  return personInfo(slug).photo || `assets/img/players/${slug}.png`;
 }
 
 // Historia ostatnio wylosowanych zawodników — nie pozwalamy wypaść temu
@@ -1209,7 +1271,7 @@ function runPotmSequence(container, onDone) {
   // faktycznym zwycięzcy z MATCH_MVPS. Kilku graczy nie ma jeszcze swojego
   // zdjęcia (patrz README, sekcja 5) — dla nich każde losowe trafienie i tak
   // ładnie spada na wspólny placeholder dzięki onerror niżej.
-  const spinPhotos = PLAYERS.map((p) => `${p.photoBase}.png`);
+  const spinPhotos = PLAYERS.map((p) => personInfo(p.slug).photo || `${p.photoBase}.png`);
 
   container.hidden = false;
   container.innerHTML = `
@@ -1594,7 +1656,9 @@ const NICKNAMES = {
   "Zawodnik Testowany2": "TESTOWANY2",
 };
 function nicknameFor(name) {
-  if (NICKNAMES[name]) return NICKNAMES[name];
+  const player = findPlayerByName(name);
+  const nick = player ? personInfo(player.slug).nick : NICKNAMES[name];
+  if (nick) return nick;
   const parts = name.trim().split(/\s+/);
   const first = parts[0]?.[0] || "";
   const last = parts.length > 1 ? parts[parts.length - 1] : "";
@@ -1681,7 +1745,11 @@ const POINTS_POOL = 90;
 const STAT_CAP = 30;
 
 function statKeysFor(slug) {
-  return GOALKEEPER_SLUGS.has(slug) ? GK_STAT_KEYS : OUTFIELD_STAT_KEYS;
+  // Zapisany na stałe przydział punktów wyznacza zestaw statystyk — inaczej po
+  // zmianie "bramkarz tak/nie" karta szukałaby liczb, których nie ma.
+  const saved = state.playerCardStats[slug]?.stats;
+  if (saved) return "DIV" in saved ? GK_STAT_KEYS : OUTFIELD_STAT_KEYS;
+  return personInfo(slug).gk ? GK_STAT_KEYS : OUTFIELD_STAT_KEYS;
 }
 
 // Jeśli gracz sam zapisał swój (jednorazowy, na stałe) przydział 90 punktów —
@@ -1703,14 +1771,15 @@ function futStatsFor(slug, keys) {
 }
 
 function buildFutCard(player) {
-  const isGoalkeeper = GOALKEEPER_SLUGS.has(player.slug);
   const keys = statKeysFor(player.slug);
+  const isGoalkeeper = keys === GK_STAT_KEYS;
+  const info = personInfo(player.slug);
   const { stats, ovr } = futStatsFor(player.slug, keys);
   const flag = flagFor(player.slug);
   const nickname = nicknameFor(player.name);
-  const jerseyNumber = JERSEY_NUMBERS[player.name];
-  const position = POSITIONS[player.name] || "";
-  const isCaptain = player.name === CAPTAIN_NAME;
+  const jerseyNumber = info.number;
+  const position = info.position;
+  const isCaptain = info.captain;
   // Kolejność w siatce 2 kolumny x 3 wiersze — dla bramkarza tak, jak
   // standardowo w FIFA (Nurkowanie/Wybicia, Ręce/Refleks, Szybkość/Ustawianie).
   const statRows = isGoalkeeper
@@ -1868,6 +1937,15 @@ function openPlayerCard(player) {
       : `Brak jeszcze występu w tym sezonie (wg laczynaspilka.pl).`;
   head.appendChild(summary);
 
+  if (canEditPeople()) {
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "person-edit-btn";
+    editBtn.textContent = "✏️ Zmień dane";
+    editBtn.addEventListener("click", () => openPersonEditor(player));
+    head.appendChild(editBtn);
+  }
+
   const isOwnCard = state.identitySlug === player.slug;
   const hasSavedStats = Boolean(state.playerCardStats[player.slug]);
   if (isOwnCard && !hasSavedStats) {
@@ -1909,6 +1987,7 @@ function initPlayerOverlay() {
   if (!overlay || !closeBtn) return;
 
   function closeOverlay() {
+    if (!document.getElementById("person-overlay").hidden) return; // najpierw zamyka się "Zmień dane"
     overlay.hidden = true;
     openPlayerSlug = null;
   }
@@ -1918,127 +1997,298 @@ function initPlayerOverlay() {
 }
 
 // ---------------------------------------------------------------------------
-// 4e. Taktyka — wspólna plansza (jedna dla wszystkich, zapisana w bazie).
-// Na razie jest tylko jedno zdjęcie/formacja (assets/img/taktyka.jpg,
-// 3-5-2 pionowo) — jak powstanie panel trenera z wyborem formacji, tu
-// dojdzie lista kilku plansz zamiast jednej na stałe. Współrzędne kółek
-// wykryte automatycznie na zdjęciu (OpenCV Hough circles), jako % szerokości/
-// wysokości obrazka, żeby nakładka trafiała w kółka niezależnie od rozmiaru
-// okna.
+// 4d-bis. "Zmień dane" — edycja zawodnika i jego uprawnień (przycisk na karcie,
+// tylko dla kierownika i Krzysztofa Obremskiego). Formularz: js/people.js.
 // ---------------------------------------------------------------------------
-// ?v= tu też jest potrzebne (tak jak przy css/js) — inaczej po podmianie
-// pliku assets/img/taktyka.jpg przeglądarka/GitHub Pages może dalej serwować
-// starą wersję zdjęcia spod tego samego adresu przez jakiś czas.
-const TACTIC_BOARD_IMAGE = "assets/img/taktyka.jpg?v=59";
-const TACTIC_FORMATION_LABEL = "3-5-2 (pionowo)";
-// Taktyka jest teraz "niepublikowana" domyślnie: trener/kierownik/Krzysztof
-// Obremski widzą i układają skład na bieżąco, ale reszta widzi PUSTĄ planszę,
-// dopóki trener (albo kierownik/Krzysztof) nie kliknie zielonego "Opublikuj" —
-// dopiero wtedy skład staje się widoczny dla wszystkich (i zostaje taki,
-// łącznie z kolejnymi zmianami na żywo, aż ktoś z tej trójki go schowa).
+function openPersonEditor(player) {
+  if (!canEditPeople()) return;
+  const overlay = document.getElementById("person-overlay");
+  const body = document.getElementById("person-form");
+  const current = { name: player.name, ...personInfo(player.slug) };
+
+  body.replaceChildren(
+    buildPersonForm({
+      title: player.name,
+      values: current,
+      photoNode: (photo) => playerPhotoNode(player, "person-photo-file", photo),
+      permsLocked: player.slug === SUPERUSER_SLUG,
+      onCancel: () => (overlay.hidden = true),
+      onSave: async (values) => {
+        if (!canEditPeople()) return;
+        // Zapisujemy tylko to, co się zmieniło — reszta dalej idzie z kodu.
+        const changed = {};
+        for (const [k, v] of Object.entries(values)) {
+          if (JSON.stringify(v) !== JSON.stringify(current[k])) changed[k] = v;
+        }
+        if (Object.keys(changed).length > 0) {
+          const patch = { [player.slug]: changed };
+          if (changed.captain) {
+            // Kapitan jest jeden — poprzedni traci opaskę w tym samym zapisie.
+            for (const p of PLAYERS) {
+              if (p.slug !== player.slug && personInfo(p.slug).captain) patch[p.slug] = { captain: false };
+            }
+          }
+          store = store || (await getStore());
+          await store.savePeople(patch);
+        }
+        overlay.hidden = true;
+      },
+    })
+  );
+  overlay.hidden = false;
+  overlay.scrollTop = 0;
+}
+
+function initPersonOverlay() {
+  const overlay = document.getElementById("person-overlay");
+  const close = () => (overlay.hidden = true);
+  document.getElementById("person-overlay-close").addEventListener("click", close);
+  // Celowo bez zamykania kliknięciem w tło — łatwo tak stracić wpisane dane.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !overlay.hidden) close();
+  });
+}
+
+// Nowe dane zawodników z bazy: podmień nazwiska i odśwież wszystko, co je pokazuje.
+let peopleSignature = "{}";
+function applyPeople(raw) {
+  const people = cleanPeople(raw, PLAYERS.map((p) => p.slug));
+  const signature = JSON.stringify(people);
+  if (signature === peopleSignature) return;
+  peopleSignature = signature;
+  state.people = people;
+  for (const p of PLAYERS) p.name = people[p.slug]?.name || p.baseName;
+  renderIdentityBar();
+  renderSchedule();
+  renderRoster();
+  renderStats();
+  refreshPermissionUI();
+  refreshVisitsPanelIfOpen();
+  const overlay = document.getElementById("player-overlay");
+  const player = PLAYERS.find((p) => p.slug === openPlayerSlug);
+  if (overlay && !overlay.hidden && player) openPlayerCard(player);
+}
+
+// ---------------------------------------------------------------------------
+// 4e. Taktyka — wspólna plansza (jedna dla wszystkich, zapisana w bazie).
+// Trener wybiera ustawienie z listy (js/formations.js), przeciąga kółka i
+// dotknięciem wstawia zawodnika. Zapis w bazie: tactic/current →
+//   slots:     { [slotId]: slug }           kto gra
+//   formation: "4-4-2"                      brak = stara plansza 3-5-2
+//   positions: { [slotId]: {x, y, label} }  przesunięcia, w % boiska
+//   published: czy skład widzą wszyscy
+// Skład jest domyślnie nieopublikowany: osoby z prawem do taktyki układają go
+// na bieżąco, a reszta widzi PUSTĄ planszę (także bez nazwy ustawienia).
+// ---------------------------------------------------------------------------
+const TACTIC_HINT_EDIT = "Wybierz ustawienie. Przeciągnij kółko, żeby zmienić miejsce, albo dotknij go, żeby wstawić zawodnika. ";
 const TACTIC_HINT_EDIT_UNPUBLISHED =
-  "Kliknij w kółko, żeby wstawić zawodnika. Tego składu na razie NIE widzą zwykli użytkownicy — kliknij „Opublikuj”, gdy będzie gotowy.";
+  TACTIC_HINT_EDIT + "Tego składu na razie NIE widzą zwykli użytkownicy — kliknij „Opublikuj”, gdy będzie gotowy.";
 const TACTIC_HINT_EDIT_PUBLISHED =
-  "Kliknij w kółko na planszy, żeby wstawić (albo zmienić) zawodnika na tej pozycji. Skład jest opublikowany — widzi go każdy, kto wejdzie na stronę.";
-const TACTIC_HINT_READONLY_PUBLISHED =
-  "Podgląd taktyki — zmieniać skład i kasować planszę mogą tylko trener, kierownik albo Krzysztof Obremski.";
+  TACTIC_HINT_EDIT + "Skład jest opublikowany — każdą zmianę od razu widzą wszyscy.";
+const TACTIC_HINT_READONLY_PUBLISHED = "Podgląd taktyki — zmieniać ją mogą tylko osoby z uprawnieniem do taktyki.";
 const TACTIC_HINT_READONLY_UNPUBLISHED =
   "Trener jeszcze nie opublikował składu. Zajrzyj tu ponownie bliżej meczu.";
 
+const TACTIC_LINES = `<svg class="tactic-lines" viewBox="0 0 68 96" preserveAspectRatio="none" aria-hidden="true">
+  <rect x="2" y="2" width="64" height="92"/><path d="M2 48h64"/><circle cx="34" cy="48" r="8.5"/>
+  <path d="M15 2v14h38V2M25 2v5h18V2M15 94V80h38v14M25 94v-5h18v5M27 16a8 8 0 0 0 14 0M27 80a8 8 0 0 1 14 0"/>
+  <circle class="dot" cx="34" cy="11.5" r=".7"/><circle class="dot" cx="34" cy="84.5" r=".7"/></svg>`;
+
 function tacticHintText() {
-  if (canManage()) return state.tacticPublished ? TACTIC_HINT_EDIT_PUBLISHED : TACTIC_HINT_EDIT_UNPUBLISHED;
+  if (canEditTactic()) return state.tacticPublished ? TACTIC_HINT_EDIT_PUBLISHED : TACTIC_HINT_EDIT_UNPUBLISHED;
   return state.tacticPublished ? TACTIC_HINT_READONLY_PUBLISHED : TACTIC_HINT_READONLY_UNPUBLISHED;
 }
 
-// Sloty widoczne DLA TEJ osoby: trener/kierownik/Krzysztof zawsze widzą
-// prawdziwy (roboczy) skład; reszta widzi go dopiero po publikacji, a do
-// tego czasu dostaje pustą planszę. Uwaga: to jest zabezpieczenie tylko po
-// stronie przeglądarki (tak jak reszta strony — bez logowania Firebase nie
-// da się tego wymusić w regułach bazy), ale spójne z resztą zaufaniowego
-// modelu tej strony.
-function visibleTacticSlots() {
-  if (canManage() || state.tacticPublished) return state.tactic;
-  return {};
+// Prawdziwa (robocza) taktyka: ustawienie, miejsca kółek i obsada.
+function currentTactic() {
+  const formation = Object.hasOwn(FORMATIONS, state.tacticFormation) ? state.tacticFormation : DEFAULT_FORMATION;
+  return { formation, layout: layoutFor(formation, state.tacticPositions), slots: state.tactic };
 }
-const TACTIC_SLOTS = [
-  { id: "st1", label: "ST", xPct: 35.42, yPct: 25.36 },
-  { id: "st2", label: "ST", xPct: 65.36, yPct: 25.36 },
-  { id: "lwb", label: "LWB", xPct: 15.62, yPct: 54.51 },
-  { id: "cm1", label: "CM", xPct: 33.33, yPct: 50.0 },
-  { id: "cdm", label: "CDM", xPct: 50.13, yPct: 50.0 },
-  { id: "cm2", label: "CM", xPct: 67.06, yPct: 50.07 },
-  { id: "rwb", label: "RWB", xPct: 84.77, yPct: 54.51 },
-  { id: "cb1", label: "CB", xPct: 30.34, yPct: 67.3 },
-  { id: "cb2", label: "CB", xPct: 50.26, yPct: 67.3 },
-  { id: "cb3", label: "CB", xPct: 69.79, yPct: 67.3 },
-  { id: "gk", label: "GK", xPct: 50.39, yPct: 80.45 },
-];
-// Kółka mają szerokość 13.5% szerokości planszy (patrz .tactic-slot w CSS);
-// przeliczone na % wysokości planszy (bo obrazek nie jest kwadratowy) to
-// promień ~3.77% + mały odstęp — tyle trzeba zejść niżej, żeby etykieta z
-// ksywką była tuż pod kółkiem, a nie na nim.
-const TACTIC_SLOT_LABEL_VOFFSET_PCT = 4.4;
+
+// Taktyka widoczna DLA TEJ osoby. Uwaga: to zabezpieczenie tylko po stronie
+// przeglądarki (tak jak reszta strony).
+function visibleTactic() {
+  if (canEditTactic() || state.tacticPublished) return { ...currentTactic(), hidden: false };
+  return { formation: DEFAULT_FORMATION, layout: layoutFor(DEFAULT_FORMATION), slots: {}, hidden: true };
+}
 
 function renderTacticBoard(container) {
-  container.innerHTML = "";
-  const wrap = document.createElement("div");
-  wrap.className = "tactic-board-wrap";
-  const img = document.createElement("img");
-  img.className = "tactic-board-img";
-  img.src = TACTIC_BOARD_IMAGE;
-  img.alt = `Taktyka ${TACTIC_FORMATION_LABEL}`;
-  wrap.appendChild(img);
+  const { formation, layout, slots, hidden } = visibleTactic();
+  const editable = canEditTactic();
+  container.innerHTML = `
+    <div class="tactic-frame">
+      <p class="tactic-title">Taktyka${hidden ? "" : `: ${escapeHtml(formation)}`}</p>
+      <div class="tactic-pitch"><img class="tactic-crest" src="assets/img/logo.png" alt="" />${TACTIC_LINES}</div>
+    </div>`;
+  const pitch = container.querySelector(".tactic-pitch");
 
-  const visibleSlots = visibleTacticSlots();
-  for (const slot of TACTIC_SLOTS) {
-    const slug = visibleSlots[slot.id];
-    const player = slug ? PLAYERS.find((p) => p.slug === slug) : null;
+  for (const id of SLOT_IDS) {
+    const { label, x, y } = layout[id];
+    const player = slots[id] ? PLAYERS.find((p) => p.slug === slots[id]) : null;
     const marker = document.createElement("button");
     marker.type = "button";
-    const editable = canManage();
-    marker.className = "tactic-slot" + (player ? " is-filled" : "") + (editable ? "" : " is-readonly");
-    marker.style.left = `${slot.xPct}%`;
-    marker.style.top = `${slot.yPct}%`;
-    marker.title = player
-      ? `${player.name} (${slot.label})`
-      : editable
-      ? `Wstaw zawodnika — ${slot.label}`
-      : slot.label;
-    if (player) {
-      marker.appendChild(playerPhotoNode(player, "tactic-slot-photo"));
-    } else {
-      marker.innerHTML = editable ? `<span class="tactic-slot-plus">+</span>` : "";
-    }
-    marker.addEventListener("click", () => {
-      if (!canManage()) return; // tylko podgląd — brak uprawnień do edycji
-      openTacticPicker(slot);
-    });
-    wrap.appendChild(marker);
+    marker.className =
+      "tactic-slot" + (player ? " is-filled" : "") + (editable ? "" : " is-readonly") + (label === "BR" ? " is-gk" : "");
+    marker.dataset.slot = id;
+    marker.style.left = `${x}%`;
+    marker.style.top = `${y}%`;
+    marker.title = `${POSITION_NAMES[label]}: ${player ? player.name : "wolne"}`;
+    marker.setAttribute("aria-label", marker.title);
 
-    // Ksywka z karty gracza pod zdjęciem — żeby było widać kto stoi na
-    // pozycji bez najeżdżania myszką (samo kółko jest za małe na tekst).
-    if (player) {
-      const label = document.createElement("span");
-      label.className = "tactic-slot-label";
-      label.style.left = `${slot.xPct}%`;
-      label.style.top = `${slot.yPct + TACTIC_SLOT_LABEL_VOFFSET_PCT}%`;
-      label.textContent = nicknameFor(player.name);
-      wrap.appendChild(label);
+    const photo = player ? playerPhotoNode(player, "tactic-slot-photo") : document.createElement("div");
+    if (!player) {
+      photo.className = "tactic-slot-photo";
+      photo.textContent = editable ? "+" : "";
     }
+    marker.appendChild(photo);
+    const pos = document.createElement("span");
+    pos.className = "tactic-slot-pos";
+    pos.textContent = label;
+    marker.appendChild(pos);
+    // Ksywka pod zdjęciem — widać, kto gra, bez najeżdżania myszką.
+    if (player) {
+      const caption = document.createElement("span");
+      caption.className = "tactic-slot-label";
+      caption.textContent = nicknameFor(player.name);
+      marker.appendChild(caption);
+    }
+    pitch.appendChild(marker);
   }
-
-  container.appendChild(wrap);
+  if (editable) enableTacticEditing(pitch);
 }
 
-async function saveTacticSlots(nextSlots) {
-  state.tactic = nextSlots;
+function renderTacticFormations() {
+  const wrap = document.getElementById("tactic-formations");
+  wrap.hidden = !canEditTactic();
+  if (wrap.hidden) return;
+  const { formation } = currentTactic();
+  if (!wrap.childElementCount) {
+    for (const [name, spots] of Object.entries(FORMATIONS)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.formation = name;
+      btn.innerHTML = `<svg viewBox="0 0 68 96" aria-hidden="true">${Object.values(spots)
+        .map((s) => `<circle cx="${s.x * 0.68}" cy="${s.y * 0.96}" r="5"/>`)
+        .join("")}</svg><span>${name}</span>`;
+      btn.addEventListener("click", () => changeFormation(name));
+      wrap.appendChild(btn);
+    }
+  }
+  for (const btn of wrap.children) btn.setAttribute("aria-pressed", String(btn.dataset.formation === formation));
+}
+
+// ---- Przesuwanie kółek ----
+// Pointer Events działają tak samo dla palca, rysika i myszy. Ruch poniżej
+// 6 px to dotknięcie (wybór zawodnika), powyżej to przesunięcie.
+let tacticDrag = null;
+let tacticDragEndedAt = 0;
+const justDragged = () => Date.now() - tacticDragEndedAt < 80;
+
+function enableTacticEditing(pitch) {
+  const place = (el, x, y) => {
+    el.style.left = `${x}%`;
+    el.style.top = `${y}%`;
+  };
+  const drop = (el, x, y) => {
+    const id = el.dataset.slot;
+    place(el, x, y);
+    saveTactic({ positions: { [id]: { x, y, label: currentTactic().layout[id].label } } }, { alreadyDrawn: true });
+  };
+  const round = (v) => Math.round(v * 10) / 10;
+
+  pitch.addEventListener("pointerdown", (e) => {
+    const el = e.target.closest(".tactic-slot");
+    if (!el || tacticDrag || (e.pointerType === "mouse" && e.button)) return;
+    const { x, y } = currentTactic().layout[el.dataset.slot];
+    tacticDrag = { el, pointer: e.pointerId, px: e.clientX, py: e.clientY, x0: x, y0: y, x, y, moved: false };
+    el.setPointerCapture(e.pointerId);
+  });
+  pitch.addEventListener("pointermove", (e) => {
+    const d = tacticDrag;
+    if (!d || e.pointerId !== d.pointer) return;
+    const dx = e.clientX - d.px;
+    const dy = e.clientY - d.py;
+    if (!d.moved && Math.hypot(dx, dy) < 6) return;
+    d.moved = true;
+    d.el.classList.add("is-dragged");
+    const box = pitch.getBoundingClientRect();
+    d.x = round(clamp(d.x0 + (dx / box.width) * 100, LIMITS.x));
+    d.y = round(clamp(d.y0 + (dy / box.height) * 100, LIMITS.y));
+    place(d.el, d.x, d.y);
+  });
+  const finish = (e, keep) => {
+    const d = tacticDrag;
+    if (!d || e.pointerId !== d.pointer) return;
+    tacticDrag = null;
+    d.el.classList.remove("is-dragged");
+    if (d.moved) tacticDragEndedAt = Date.now();
+    if (d.moved && keep) drop(d.el, d.x, d.y);
+    else if (d.moved) place(d.el, d.x0, d.y0);
+    refreshTacticBoardIfOpen(); // zmiany z bazy, które przyszły w trakcie ruchu
+  };
+  pitch.addEventListener("pointerup", (e) => finish(e, true));
+  pitch.addEventListener("pointercancel", (e) => finish(e, false));
+  pitch.addEventListener("click", (e) => {
+    const el = e.target.closest(".tactic-slot");
+    if (el && !justDragged()) openTacticPicker(el.dataset.slot);
+  });
+  pitch.addEventListener("keydown", (e) => {
+    const el = e.target.closest(".tactic-slot");
+    const step = { ArrowLeft: [-2, 0], ArrowRight: [2, 0], ArrowUp: [0, -2], ArrowDown: [0, 2] }[e.key];
+    if (!el || !step) return;
+    e.preventDefault();
+    const { x, y } = currentTactic().layout[el.dataset.slot];
+    drop(el, clamp(x + step[0], LIMITS.x), clamp(y + step[1], LIMITS.y));
+  });
+}
+
+// ---- Zapis ----
+const tacticHistory = []; // do "Cofnij", tylko na tym urządzeniu i do odświeżenia strony
+
+// patch: dowolne z { slots, formation, positions }; positions może zawierać
+// tylko zmienione kółka.
+async function saveTactic(patch, { alreadyDrawn = false, remember = true } = {}) {
+  if (!canEditTactic()) return;
+  if (remember) {
+    const { formation, layout, slots } = currentTactic();
+    const fullSlots = Object.fromEntries(SLOT_IDS.map((id) => [id, slots[id] || ""]));
+    tacticHistory.push({ formation, positions: layout, slots: fullSlots });
+    if (tacticHistory.length > 30) tacticHistory.shift();
+  }
+  if (patch.slots) state.tactic = { ...state.tactic, ...patch.slots };
+  if (patch.formation) state.tacticFormation = patch.formation;
+  if (patch.positions) state.tacticPositions = { ...state.tacticPositions, ...patch.positions };
+  if (alreadyDrawn) tacticSignature = tacticViewSignature(); // kółko już stoi na miejscu
   refreshTacticBoardIfOpen();
   try {
     store = store || (await getStore());
-    await store.setTacticSlots(nextSlots);
+    await store.saveTactic(patch);
   } catch (err) {
     console.error("Nie udało się zapisać taktyki:", err);
+    alert("Nie udało się zapisać taktyki. Sprawdź połączenie i spróbuj ponownie.");
   }
+}
+
+function changeFormation(name) {
+  const { formation, layout, slots } = currentTactic();
+  if (name === formation) return;
+  saveTactic({ formation: name, slots: moveSquad(slots, layout, name), positions: layoutFor(name) });
+}
+
+function undoTactic() {
+  const previous = tacticHistory.pop();
+  if (previous) saveTactic(previous, { remember: false });
+}
+
+// Kółka wracają na miejsca z ustawienia; skład i nazwy pozycji zostają.
+function straightenTactic() {
+  const { formation, layout } = currentTactic();
+  const positions = {};
+  for (const id of SLOT_IDS) {
+    const { x, y } = FORMATIONS[formation][id];
+    positions[id] = { x, y, label: layout[id].label };
+  }
+  saveTactic({ positions });
 }
 
 // Przełącznik widoczności całej planszy dla zwykłych użytkowników — nie
@@ -2054,38 +2304,54 @@ async function setTacticPublishedState(published) {
   }
 }
 
-// Uaktualnia przycisk "Opublikuj"/"Kasuj" i podpowiedź nad planszą wg
-// aktualnych uprawnień i stanu publikacji — wołane za każdym razem, gdy coś
-// z tego się mogło zmienić, o ile okno taktyki jest akurat otwarte.
+// Przyciski i podpowiedź wg aktualnych uprawnień i stanu publikacji.
 function refreshTacticActionsUI() {
   const clearAllBtn = document.getElementById("tactic-clear-all");
   const publishBtn = document.getElementById("tactic-publish-btn");
-  const hint = document.querySelector(".tactic-hint");
-  const manage = canManage();
+  const manage = canEditTactic();
 
-  if (clearAllBtn) clearAllBtn.hidden = !manage;
-  if (publishBtn) {
-    publishBtn.hidden = !manage;
-    if (manage) {
-      if (state.tacticPublished) {
-        publishBtn.textContent = "🙈 Cofnij publikację (schowaj przed innymi)";
-        publishBtn.classList.add("is-published");
-      } else {
-        publishBtn.textContent = "✅ Opublikuj taktykę dla wszystkich";
-        publishBtn.classList.remove("is-published");
-      }
-    }
-  }
-  if (hint) hint.textContent = tacticHintText();
+  renderTacticFormations();
+  document.getElementById("tactic-tools").hidden = !manage;
+  document.getElementById("tactic-undo").disabled = tacticHistory.length === 0;
+  const { formation, layout } = currentTactic();
+  document.getElementById("tactic-straighten").disabled = SLOT_IDS.every(
+    (id) => layout[id].x === FORMATIONS[formation][id].x && layout[id].y === FORMATIONS[formation][id].y
+  );
+
+  clearAllBtn.hidden = !manage;
+  publishBtn.hidden = !manage;
+  publishBtn.classList.toggle("is-published", state.tacticPublished);
+  publishBtn.textContent = state.tacticPublished
+    ? "🙈 Cofnij publikację (schowaj przed innymi)"
+    : "✅ Opublikuj taktykę dla wszystkich";
+  document.querySelector(".tactic-hint").textContent = tacticHintText();
+}
+
+// Każdy zapis wraca z bazy jeszcze raz lub dwa — przerysowujemy planszę tylko
+// wtedy, gdy coś na niej naprawdę się zmieniło (inaczej migałyby zdjęcia).
+let tacticSignature = "";
+function tacticViewSignature() {
+  const { formation, layout, slots, hidden } = visibleTactic();
+  return JSON.stringify([
+    formation,
+    hidden,
+    canEditTactic(),
+    SLOT_IDS.map((id) => [layout[id].label, layout[id].x, layout[id].y, slots[id] || ""]),
+    peopleSignature,
+  ]);
+}
+
+function renderTactic() {
+  tacticSignature = tacticViewSignature();
+  renderTacticBoard(document.getElementById("tactic-board"));
+  refreshTacticActionsUI();
 }
 
 function refreshTacticBoardIfOpen() {
   const overlay = document.getElementById("tactic-overlay");
-  const board = document.getElementById("tactic-board");
-  if (overlay && !overlay.hidden && board) {
-    renderTacticBoard(board);
-    refreshTacticActionsUI();
-  }
+  if (!overlay || overlay.hidden || tacticDrag) return;
+  if (tacticViewSignature() === tacticSignature) refreshTacticActionsUI();
+  else renderTactic();
 }
 
 // Najbliższy nierozegrany mecz (nie trening) — mecze w tym klubie są zawsze
@@ -2101,18 +2367,28 @@ function findNextMatchEvent() {
   return { id: `mecz-${next.date}`, ...next };
 }
 
-function openTacticPicker(slot) {
-  if (!canManage()) return; // zabezpieczenie — tylko trener/kierownik/Krzysztof Obremski
+function openTacticPicker(slotId) {
+  if (!canEditTactic()) return;
   const overlay = document.getElementById("tactic-picker-overlay");
   const title = document.getElementById("tactic-picker-title");
   const matchHint = document.getElementById("tactic-picker-match-hint");
   const search = document.getElementById("tactic-picker-search");
   const clearBtn = document.getElementById("tactic-picker-clear");
   const grid = document.getElementById("tactic-picker-grid");
-  if (!overlay || !title || !matchHint || !search || !clearBtn || !grid) return;
+  const labelSelect = document.getElementById("tactic-picker-label");
+  if (!labelSelect || !overlay || !title || !matchHint || !search || !clearBtn || !grid) return;
 
-  const currentSlug = state.tactic[slot.id];
-  title.textContent = `Wybierz zawodnika — ${slot.label}`;
+  const slotLabel = currentTactic().layout[slotId].label;
+  const currentSlug = state.tactic[slotId];
+  title.textContent = `Wybierz zawodnika — ${POSITION_NAMES[slotLabel].toLowerCase()}`;
+  labelSelect.innerHTML = Object.entries(POSITION_NAMES)
+    .map(([k, name]) => `<option value="${k}"${k === slotLabel ? " selected" : ""}>${k} – ${name.toLowerCase()}</option>`)
+    .join("");
+  labelSelect.onchange = () => {
+    const { x, y } = currentTactic().layout[slotId];
+    saveTactic({ positions: { [slotId]: { x, y, label: labelSelect.value } } });
+    overlay.hidden = true;
+  };
   search.value = "";
   clearBtn.hidden = !currentSlug;
 
@@ -2136,7 +2412,7 @@ function openTacticPicker(slot) {
 
   function assign(slug) {
     const nextSlots = {};
-    for (const s of TACTIC_SLOTS) nextSlots[s.id] = state.tactic[s.id] || "";
+    for (const id of SLOT_IDS) nextSlots[id] = state.tactic[id] || "";
     // Zawodnik gra tylko na jednej pozycji naraz — jeśli już gdzieś stoi,
     // zdejmujemy go stamtąd.
     if (slug) {
@@ -2144,8 +2420,8 @@ function openTacticPicker(slot) {
         if (nextSlots[sid] === slug) nextSlots[sid] = "";
       }
     }
-    nextSlots[slot.id] = slug || "";
-    saveTacticSlots(nextSlots);
+    nextSlots[slotId] = slug || "";
+    saveTactic({ slots: nextSlots });
     overlay.hidden = true;
   }
 
@@ -2193,13 +2469,12 @@ function initTacticButton() {
     overlay.hidden = true;
   }
   function openOverlay() {
-    renderTacticBoard(board);
-    refreshTacticActionsUI();
     overlay.hidden = false;
+    renderTactic();
   }
 
   publishBtn.addEventListener("click", async () => {
-    if (!canManage()) return; // zabezpieczenie — przycisk i tak jest ukryty
+    if (!canEditTactic()) return; // zabezpieczenie — przycisk i tak jest ukryty
     if (state.tacticPublished) {
       const ok = confirm(
         "Schować opublikowaną taktykę przed wszystkimi? Zwykli użytkownicy zobaczą pustą planszę, dopóki nie opublikujesz jej ponownie."
@@ -2212,20 +2487,20 @@ function initTacticButton() {
   });
 
   clearAllBtn.addEventListener("click", () => {
-    if (!canManage()) return; // zabezpieczenie — przycisk i tak jest ukryty
-    const isEmpty = TACTIC_SLOTS.every((s) => !state.tactic[s.id]);
+    if (!canEditTactic()) return; // zabezpieczenie — przycisk i tak jest ukryty
+    const isEmpty = SLOT_IDS.every((id) => !state.tactic[id]);
     if (isEmpty) return;
-    const ok = confirm("Skasować całą taktykę i zacząć od nowa? Zobaczą to wszyscy.");
+    const ok = confirm("Usunąć wszystkich zawodników z planszy? Ustawienie i miejsca kółek zostaną.");
     if (!ok) return;
-    const emptySlots = {};
-    for (const s of TACTIC_SLOTS) emptySlots[s.id] = "";
-    saveTacticSlots(emptySlots);
+    saveTactic({ slots: Object.fromEntries(SLOT_IDS.map((id) => [id, ""])) });
   });
+  document.getElementById("tactic-undo").addEventListener("click", undoTactic);
+  document.getElementById("tactic-straighten").addEventListener("click", straightenTactic);
 
   btn.addEventListener("click", openOverlay);
   closeBtn.addEventListener("click", closeOverlay);
   overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) closeOverlay();
+    if (e.target === overlay && !justDragged()) closeOverlay();
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || overlay.hidden) return;
@@ -2899,6 +3174,7 @@ async function init() {
   initBirthdayPopup();
   initLeagueButton();
   initPlayerOverlay();
+  initPersonOverlay();
   initTacticButton();
   initTacticPickerOverlay();
   initMessageButton();
@@ -2949,9 +3225,12 @@ async function init() {
   });
   store.subscribeTacticSlots((data) => {
     state.tactic = data.slots || {};
+    state.tacticFormation = data.formation || "";
+    state.tacticPositions = data.positions || {};
     state.tacticPublished = !!data.published;
     refreshTacticBoardIfOpen();
   });
+  store.subscribePeople(applyPeople);
   store.subscribeTransports((data) => {
     state.transports = data;
     renderSchedule(); // odśwież licznik ofert (🚗) na kartach

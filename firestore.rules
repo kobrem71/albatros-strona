@@ -93,6 +93,23 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Dane zawodników zmieniane w aplikacji ("Zmień dane" na karcie, dokument =
+    // slug gracza), razem z uprawnieniami. Przycisk widzą tylko kierownik i
+    // Krzysztof Obremski, ale — jak wszędzie tutaj — bez logowania Firebase
+    // baza nie wie, kto zapisuje. Reguła pilnuje więc tylko, jakie pola i jak
+    // duże dane można zapisać, nie KTO to robi.
+    match /people/{slug} {
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().hasOnly(
+          ['name', 'nick', 'number', 'position', 'gk', 'captain', 'rare', 'perms', 'photo', 'updatedAt'])
+        && request.resource.data.get('name', '').size() <= 60
+        && request.resource.data.get('nick', '').size() <= 20
+        && request.resource.data.get('position', '').size() <= 40
+        && request.resource.data.get('perms', []).size() <= 5
+        && request.resource.data.get('photo', '').size() <= 700000;
+      allow delete: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
